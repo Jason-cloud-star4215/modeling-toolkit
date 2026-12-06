@@ -17,14 +17,21 @@ np.set_printoptions(suppress=True, precision=4)
 def ahp(compare_matrix):
     """层次分析法：输入判断矩阵(方阵)，返回权重 w 与一致性比率 CR。
     CR<0.1 视为通过一致性检验。"""
+    compare_matrix = np.asarray(compare_matrix, dtype=float)
+    if compare_matrix.ndim != 2 or compare_matrix.shape[0] != compare_matrix.shape[1]:
+        raise ValueError("compare_matrix must be a 2D square matrix")
     n = compare_matrix.shape[0]
+    if n == 0:
+        raise ValueError("compare_matrix must not be empty")
+    if n == 1:
+        return np.array([1.0]), 0.0
     eigvals, eigvecs = np.linalg.eig(compare_matrix)
     k = np.argmax(eigvals.real)
     w = eigvecs[:, k].real
     w = w / w.sum()
     lam = eigvals[k].real
     CI = (lam - n) / (n - 1)
-    RI = {1:0,2:0,3:0.58,4:0.90,5:1.12,6:1.24,7:1.32,8:1.41,9:1.45,10:1.49}.get(n, 1.5)
+    RI = {1: 0, 2: 0, 3: 0.58, 4: 0.90, 5: 1.12, 6: 1.24, 7: 1.32, 8: 1.41, 9: 1.45, 10: 1.49}.get(n, 1.5)
     CR = CI / RI if RI != 0 else 0.0
     return w, CR
 
@@ -33,10 +40,16 @@ def entropy_weight(X):
     """熵权法：X 为 m×n 样本-指标矩阵(已完成正向化)。
     返回 n 个指标权重，客观赋权。"""
     X = np.asarray(X, float)
-    P = X / X.sum(axis=0)
+    if X.ndim != 2 or X.shape[0] < 2:
+        raise ValueError("X must be a 2D array with at least 2 samples")
+    col_sums = X.sum(axis=0)
+    safe_sums = np.where(col_sums == 0, 1.0, col_sums)
+    P = X / safe_sums
     k = 1.0 / np.log(X.shape[0])
     e = -k * np.nansum(P * np.log(P + 1e-12), axis=0)
-    g = 1 - e
+    g = np.clip(1 - e, 0.0, None)
+    if g.sum() <= 0:
+        return np.full(X.shape[1], 1.0 / X.shape[1])
     return g / g.sum()
 
 
@@ -47,13 +60,16 @@ def topsis(X, weights, cost_cols=None):
     if cost_cols:
         for j in cost_cols:
             X[:, j] = X[:, j].max() - X[:, j]   # 成本型取反向(极大型化)
-    Z = X / np.sqrt((X ** 2).sum(axis=0))
-    V = Z * np.asarray(weights)
+    norms = np.sqrt((X ** 2).sum(axis=0))
+    safe_norms = np.where(norms == 0, 1.0, norms)
+    Z = X / safe_norms
+    V = Z * np.asarray(weights, dtype=float)
     best = V.max(axis=0)
     worst = V.min(axis=0)
     d_b = np.sqrt(((V - best) ** 2).sum(axis=1))
     d_w = np.sqrt(((V - worst) ** 2).sum(axis=1))
-    return d_w / (d_b + d_w)
+    denom = d_b + d_w
+    return np.where(denom == 0, 0.5, d_w / np.where(denom == 0, 1.0, denom))
 
 
 def demo_evaluation():
@@ -76,10 +92,13 @@ def demo_evaluation():
 
 # ============ 2. 预测类（已知历史, 外推未来） ============
 def gm11(x0):
-    """灰色预测 GM(1,1)：适用于小样本(>=4)。返回 (predict, x_hat)。
-    predict(k) 给出累加序列第 k 步预测; x_hat 为还原后的原始序列拟合值。"""
+    """灰色预测 GM(1,1)：适用于小样本(>=4)。返回 (predict_aggr, x_hat, forecast)。
+    predict_aggr(k) 给出累加序列第 k 步预测; x_hat 为还原后的原始序列拟合值;
+    forecast(steps) 返回未来 steps 期的原始序列预测。"""
     x0 = np.asarray(x0, float)
     n = len(x0)
+    if n < 2:
+        raise ValueError("x0 must contain at least 2 observations")
     aggr = np.cumsum(x0)                       # 1-AGO 累加
     z = 0.5 * (aggr[:-1] + aggr[1:])           # 紧邻均值生成序列
     B = np.column_stack([-z, np.ones(n - 1)])
@@ -87,6 +106,8 @@ def gm11(x0):
     a, b = np.linalg.lstsq(B, Y, rcond=None)[0]
     def predict_aggr(k):
         """返回累加序列(1-AGO)第 k 步预测。"""
+        if abs(a) < 1e-12:
+            return x0[0] + b * k
         return (x0[0] - b / a) * np.exp(-a * k) + b / a
     fit_aggr = np.array([predict_aggr(k) for k in range(n)])
     x_hat = np.empty(n)
@@ -231,11 +252,13 @@ def preprocess_pipeline(df, target_col=None):
     from sklearn.preprocessing import StandardScaler
 
     df = df.copy()  # 修复：不修改原始df
-    # 1. 分离数值列和分类列
-    num_cols = df.select_dtypes(include=['int64','float64']).columns.tolist()
-    cat_cols = df.select_dtypes(include=['object','category']).columns.tolist()
+    # 1. 分离数值列和分类列（兼容 pandas 2.x/3.x 的 string/int32/float 类型）
+    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    cat_cols = df.select_dtypes(include=['object', 'category', 'string']).columns.tolist()
     if target_col and target_col in num_cols:
         num_cols.remove(target_col)
+    if target_col and target_col in cat_cols:
+        cat_cols.remove(target_col)
 
     # 2. 数值列：中位数填充 + 异常值截尾
     for col in num_cols:
@@ -248,12 +271,16 @@ def preprocess_pipeline(df, target_col=None):
     for col in cat_cols:
         mode_val = df[col].mode()[0] if len(df[col].mode()) > 0 else '未知'
         df[col] = df[col].fillna(mode_val)  # 修复：同上
-    df = pd.get_dummies(df, columns=cat_cols, drop_first=True)
+    if cat_cols:
+        df = pd.get_dummies(df, columns=cat_cols, drop_first=True, dtype=float)
 
     # 4. 标准化（排除目标列）
     feature_cols = [c for c in df.columns if c != target_col]
     scaler = StandardScaler()
-    df[feature_cols] = scaler.fit_transform(df[feature_cols])
+    if feature_cols:
+        scaled = scaler.fit_transform(df[feature_cols].astype(float))
+        for idx, col in enumerate(feature_cols):
+            df[col] = scaled[:, idx]
 
     return df, scaler
 
@@ -264,6 +291,8 @@ def compare_models(X_train, X_test, y_train, y_test, task='regression'):
     返回: 对比DataFrame + 最优模型名"""
     from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
     from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
     from xgboost import XGBRegressor, XGBClassifier
     from sklearn.metrics import mean_squared_error, r2_score, accuracy_score, f1_score, roc_auc_score
 
@@ -286,7 +315,7 @@ def compare_models(X_train, X_test, y_train, y_test, task='regression'):
             })
     else:  # classification
         models = {
-            'Logistic': LogisticRegression(max_iter=1000),
+            'Logistic': make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)),
             'RF': RandomForestClassifier(n_estimators=100, random_state=42),
             'XGB': XGBClassifier(n_estimators=100, random_state=42, verbosity=0),
         }
@@ -339,7 +368,10 @@ def sensitivity_analysis(model, X, param_cols, param_range=(-0.2, 0.2), steps=5)
             X_temp[col] = X[col] * (1 + p)
             pred = model.predict(X_temp)
             outputs.append(np.mean(pred))
-        change_pct = [(o - baseline) / baseline * 100 for o in outputs]
+        if abs(baseline) < 1e-12:
+            change_pct = [0.0 for _ in outputs]
+        else:
+            change_pct = [(o - baseline) / baseline * 100 for o in outputs]
         results[col] = change_pct
         ax.plot(perturbations, change_pct, marker='o', label=col)
 
@@ -355,7 +387,7 @@ def sensitivity_analysis(model, X, param_cols, param_range=(-0.2, 0.2), steps=5)
 
 def df_to_latex(df, caption='', label=''):
     """DataFrame → LaTeX三线表代码"""
-    # 修复：确保 tabulate 可用
+    # 依赖 jinja2 (pandas.DataFrame.to_latex)
     latex = df.to_latex(index=False, float_format=lambda x: f'{x:.4f}')
     header = '% 需在导言区: \\usepackage{booktabs}\n'
     cap = f'\\caption{{{caption}}}\n' if caption else ''
@@ -371,6 +403,7 @@ def df_to_markdown(df):
 def plot_correlation_heatmap(df, figsize=(12, 10), save_path=None):
     """相关性热力图——EDA必备。
     返回 fig 对象"""
+    import os
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -385,6 +418,9 @@ def plot_correlation_heatmap(df, figsize=(12, 10), save_path=None):
     ax.set_title('Feature Correlation Heatmap', fontsize=16, fontweight='bold')
     plt.tight_layout()
     if save_path:
+        parent = os.path.dirname(os.path.abspath(save_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         fig.savefig(save_path, dpi=300, bbox_inches='tight')
     return fig
 

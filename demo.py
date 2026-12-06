@@ -102,7 +102,8 @@ print("\n----- 4. sensitivity_analysis (灵敏度分析) -----")
 from sklearn.ensemble import RandomForestRegressor
 
 model_rf = RandomForestRegressor(n_estimators=100, random_state=42)
-model_rf.fit(X_train, y_train)
+X_train_df = pd.DataFrame(X_train, columns=feature_names)
+model_rf.fit(X_train_df, y_train)
 
 X_sens = pd.DataFrame(X_test, columns=feature_names)
 param_cols = feature_names[:3]  # 只扰动前3个特征
@@ -121,15 +122,15 @@ print(df_sens.to_string())
 
 # ====== 5. 测试 plot_correlation_heatmap ======
 print("\n----- 5. plot_correlation_heatmap (相关性热力图) -----")
+heatmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'outputs', 'test_corr_heatmap.png')
 fig_heat = plot_correlation_heatmap(
     df_clean.drop(columns=['target']),
     figsize=(10, 8),
-    save_path=os.path.join(os.path.dirname(__file__), '..', 'figures', 'test_corr_heatmap.png')
+    save_path=heatmap_path
 )
 
 check("返回fig对象", fig_heat is not None)
-check("图片文件已生成",
-      os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'figures', 'test_corr_heatmap.png')))
+check("图片文件已生成", os.path.exists(heatmap_path))
 
 # ====== 6. 测试 df_to_latex ======
 print("\n----- 6. df_to_latex (LaTeX表格) -----")
@@ -148,3 +149,4 @@ if FAIL == 0:
 else:
     print(">>> 有 %d 个测试失败, 需要修复。" % FAIL)
 print("=" * 60)
+sys.exit(0 if FAIL == 0 else 1)

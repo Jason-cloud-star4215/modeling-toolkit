@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 .venv-verify/
+outputs/
 *.png
 *.pdf
 .ipynb_checkpoints/
